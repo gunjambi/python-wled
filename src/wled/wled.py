@@ -38,6 +38,13 @@ class _PresetsVersion:
 
 
 @dataclass
+class _CachedRequest:
+    etag: str
+    content: str
+    content_type: str
+
+
+@dataclass
 class WLED:
     """Main class for handling connections with WLED."""
 
@@ -49,6 +56,7 @@ class WLED:
     _close_session: bool = False
     _device: Device | None = None
     _presets_version: _PresetsVersion | None = None
+    _cached_presets: _CachedRequest | None = None
 
     @property
     def connected(self) -> bool:
@@ -205,6 +213,14 @@ class WLED:
         if method == "POST" and uri == "/json/state" and data is not None:
             data["v"] = True
 
+        # If fetching the presets supply ETag
+        if (
+            method == "GET"
+            and uri == "/presets.json"
+            and self._cached_presets is not None
+        ):
+            headers["If-None-Match"] = self._cached_presets.etag
+
         try:
             async with asyncio.timeout(self.request_timeout):
                 response = await self.session.request(
@@ -229,7 +245,24 @@ class WLED:
                     {"message": contents.decode("utf8")},
                 )
 
-            response_data = await response.text()
+            if (
+                method == "GET"
+                and uri == "/presets.json"
+                and response.status == 304
+                and self._cached_presets is not None
+            ):
+                response_data = self._cached_presets.content
+                content_type = self._cached_presets.content_type
+            elif (
+                method == "GET"
+                and uri == "/presets.json"
+                and (etag := response.headers.get("ETag")) is not None
+            ):
+                response_data = await response.text()
+                self._cached_presets = _CachedRequest(etag, response_data, content_type)
+            else:
+                response_data = await response.text()
+
             if "application/json" in content_type:
                 response_data = orjson.loads(response_data)
 
