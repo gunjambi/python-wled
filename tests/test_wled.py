@@ -291,3 +291,61 @@ async def test_presets_cache(aresponses: ResponsesMockServer) -> None:
         response = await wled.update()
         assert response.presets[1].name == "My New Preset"
     aresponses.assert_plan_strictly_followed()
+
+
+@pytest.mark.asyncio
+async def test_presets_etag(aresponses: ResponsesMockServer) -> None:
+    """Test presets ETag header needed."""
+    aresponses.add(
+        "example.com",
+        "/presets.json",
+        "GET",
+        aresponses.Response(
+            status=200,
+            headers={"Content-Type": "application/json", "ETag": "abc"},
+            text='{"0": {}, "1": {"n": "My Preset" }}',
+        ),
+    )
+    aresponses.add(
+        "example.com",
+        "/presets.json",
+        "GET",
+        aresponses.Response(
+            status=304,
+        ),
+    )
+    aresponses.add(
+        "example.com",
+        "/presets.json",
+        "GET",
+        aresponses.Response(
+            status=200,
+            headers={"Content-Type": "application/json", "ETag": "def"},
+            text='{"0": {}, "1": {"n": "My New Preset" }}',
+        ),
+    )
+    aresponses.add(
+        "example.com",
+        "/presets.json",
+        "GET",
+        aresponses.Response(
+            status=304,
+        ),
+    )
+
+    async with aiohttp.ClientSession() as session:
+        wled = WLED("example.com", session=session)
+        response = await wled.request("/presets.json")
+        assert response["1"]["n"] == "My Preset"
+        response = await wled.request("/presets.json")
+        assert response["1"]["n"] == "My Preset"
+        response = await wled.request("/presets.json")
+        assert response["1"]["n"] == "My New Preset"
+        response = await wled.request("/presets.json")
+        assert response["1"]["n"] == "My New Preset"
+
+    aresponses.assert_plan_strictly_followed()
+    assert aresponses.history[0].request.headers.get("If-None-Match") is None
+    assert aresponses.history[1].request.headers.get("If-None-Match") == "abc"
+    assert aresponses.history[2].request.headers.get("If-None-Match") == "abc"
+    assert aresponses.history[3].request.headers.get("If-None-Match") == "def"
